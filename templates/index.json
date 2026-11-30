@@ -69,7 +69,7 @@
         "globe_style": "dark",
         "show_timezone_bands": true,
         "enable_activity_viz": true,
-        "activity_worker_url": "https://sda-slack-visualizer.taylor-d3a.workers.dev/activity-check"
+        "activity_worker_url": "https://counter.shopdevalliance.com/activity-check"
       }
     },
     "image_banner": {
