@@ -593,29 +593,47 @@
       Inspired by Shopify's BFCM 2023 Globe
       https://shopify.engineering/how-we-built-shopifys-bfcm-2023-globe
     {% endcomment %}
+    function angularDistance(from, to) {
+      const lat1 = from.lat * Math.PI / 180;
+      const lat2 = to.lat * Math.PI / 180;
+      const dLon = (to.lng - from.lng) * Math.PI / 180;
+      const cosine = Math.sin(lat1) * Math.sin(lat2) +
+        Math.cos(lat1) * Math.cos(lat2) * Math.cos(dLon);
+      return Math.acos(Math.max(-1, Math.min(1, cosine)));
+    }
+
     function triggerGlobeArc() {
-      if (!globeInstance || locations.length < 2) {
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+          !globeInstance || locations.length < 2) {
         return;
       }
 
-      {% comment %} Pick two random different member locations {% endcomment %}
-      const from = locations[Math.floor(Math.random() * locations.length)];
-      let to = locations[Math.floor(Math.random() * locations.length)];
-      let attempts = 0;
-      while (to === from && locations.length > 1 && attempts < 10) {
-        to = locations[Math.floor(Math.random() * locations.length)];
-        attempts++;
+      {% comment %} Prefer visible locations and arcs spanning at least 10 degrees {% endcomment %}
+      const view = globeInstance.pointOfView();
+      const facing = locations.filter(function(location) {
+        return angularDistance(view, location) <= Math.PI / 3;
+      });
+      const starts = facing.length >= 2 ? facing : locations;
+      const from = starts[Math.floor(Math.random() * starts.length)];
+      let ends = [];
+      if (facing.length >= 2) {
+        ends = facing.filter(function(location) {
+          return angularDistance(from, location) >= Math.PI / 18;
+        });
+        if (ends.length === 0) {
+          ends = locations.filter(function(location) {
+            return angularDistance(from, location) >= Math.PI / 18;
+          });
+        }
       }
+      {% comment %} Still fire when no location meets the distance requirement {% endcomment %}
+      if (ends.length === 0) {
+        ends = locations.filter(function(location) { return location !== from; });
+      }
+      const to = ends[Math.floor(Math.random() * ends.length)];
 
       {% comment %} Calculate distance-based altitude - longer arcs arc higher {% endcomment %}
-      const toRad = function(deg) { return deg * Math.PI / 180; };
-      const lat1 = toRad(from.lat);
-      const lat2 = toRad(to.lat);
-      const dLon = toRad(to.lng - from.lng);
-      const distance = Math.acos(
-        Math.sin(lat1) * Math.sin(lat2) +
-        Math.cos(lat1) * Math.cos(lat2) * Math.cos(dLon)
-      );
+      const distance = angularDistance(from, to);
       const altitude = 0.1 + (distance / Math.PI) * 0.4;
 
       {% comment %} Animation duration based on distance {% endcomment %}
@@ -672,7 +690,9 @@
 
     {% comment %} Activity polling - connects to Cloudflare Worker middleware {% endcomment %}
     function startActivityPolling() {
-      let lastKnownCount = null;
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+      let lastKnownValue = null;
 
       function checkActivityLoop() {
         fetch(CONFIG.activityWorkerUrl)
@@ -681,30 +701,30 @@
             return res.json();
           })
           .then(function(data) {
-            const currentCount = data.recent_count;
+            const currentValue = typeof data.seq === 'number' ? data.seq : data.recent_count;
+            if (!Number.isFinite(currentValue)) return;
 
-            {% comment %} Initialize on first run {% endcomment %}
-            if (lastKnownCount === null) {
-              lastKnownCount = currentCount;
+            {% comment %} Baseline first and hidden polls without playing activity {% endcomment %}
+            if (lastKnownValue === null || document.hidden) {
+              lastKnownValue = currentValue;
+              return;
             }
-            {% comment %} If count increased, fire arc visualizations {% endcomment %}
-            else if (currentCount > lastKnownCount) {
-              const diff = currentCount - lastKnownCount;
-              lastKnownCount = currentCount;
+
+            const diff = currentValue - lastKnownValue;
+            lastKnownValue = currentValue;
+            {% comment %} Decreases reset the baseline without firing arcs {% endcomment %}
+            if (diff > 0) {
 
               {% comment %} Limit max burst to avoid overwhelming the browser {% endcomment %}
               const arcsToFire = Math.min(diff, 10);
 
-              for (let i = 0; i < arcsToFire; i++) {
-                {% comment %} Random delay (0-4s) for organic feel {% endcomment %}
+              triggerGlobeArc();
+              for (let i = 1; i < arcsToFire; i++) {
+                {% comment %} Only later arcs wait 0-4s; skip if the tab becomes hidden {% endcomment %}
                 setTimeout(function() {
-                  triggerGlobeArc();
+                  if (!document.hidden) triggerGlobeArc();
                 }, Math.random() * 4000);
               }
-            }
-            {% comment %} Rolling window: count can decrease as old events expire {% endcomment %}
-            else if (currentCount < lastKnownCount) {
-              lastKnownCount = currentCount;
             }
           })
           .catch(function(err) {
